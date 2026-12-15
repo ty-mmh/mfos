@@ -54,7 +54,9 @@ struct diagnostics {
         if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) {
             self.warnings.push_back(line);
             std::cerr << line;
-        } else if (line.find("offloaded ") != std::string::npos || line.find("buffer size") != std::string::npos) {
+        } else if (line.find("offloaded ") != std::string::npos || line.find("buffer size") != std::string::npos ||
+                   line.find("KV cache, size =") != std::string::npos || line.find("llama_kv_cache: size =") != std::string::npos ||
+                   line.find("llama_memory_recurrent: size =") != std::string::npos) {
             self.allocation.push_back(line);
         }
     }
@@ -76,7 +78,8 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
     const auto limit = mfos::timestamp(scenario.at("max_tokens"));
     const auto until = mfos::timestamp(scenario.at("until_ms"));
     const auto stops = scenario.at("stop_strings").get<std::vector<std::string>>();
-    if (scenario.size() != 5 || !scenario.at("history").is_array() || !scenario.at("turns").is_array() ||
+    const bool swa_full = scenario.value("swa_full", false);
+    if (scenario.size() != 5 + scenario.count("swa_full") || !scenario.at("history").is_array() || !scenario.at("turns").is_array() ||
         limit < 1 || limit > 160 || scenario.at("turns").empty()) {
         throw std::invalid_argument("invalid scenario or generation budget");
     }
@@ -113,8 +116,9 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
     char architecture[64] = {}, file_type[32] = {};
     llama_model_meta_val_str(model.get(), "general.architecture", architecture, sizeof(architecture));
     llama_model_meta_val_str(model.get(), "general.file_type", file_type, sizeof(file_type));
-    if (std::string(architecture) != "qwen35" || std::string(file_type) != std::to_string(LLAMA_FTYPE_MOSTLY_Q4_K_M)) {
-        throw std::invalid_argument("expected Qwen3.5 Q4_K_M");
+    const std::string arch(architecture);
+    if ((arch != "qwen35" && arch != "gemma4") || std::string(file_type) != std::to_string(LLAMA_FTYPE_MOSTLY_Q4_K_M)) {
+        throw std::invalid_argument("expected Qwen3.5 or Gemma 4 in Q4_K_M");
     }
     const mfos::prompt_template tpl(model.get());
     const json load = {
@@ -130,12 +134,13 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
     auto cp = llama_context_default_params();
     cp.n_ctx = 8192;
     cp.n_seq_max = 1;
+    cp.swa_full = swa_full;
     cp.n_threads = cp.n_threads_batch = 8;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     const json settings = {
         {"backend", "libllama"}, {"clock", "virtual_ms"}, {"performance_clock", "steady_clock"},
         {"device", ggml_backend_dev_description(device)}, {"gpu_layers_requested", "all"},
-        {"architecture", architecture}, {"quantization", "Q4_K_M"}, {"model_sha256", model_digest},
+        {"architecture", arch}, {"quantization", "Q4_K_M"}, {"model_sha256", model_digest},
         {"model_file", std::filesystem::path(path).filename().string()},
         {"embedded_template_sha256", hash_sha256_hex(tpl.embedded.data(), tpl.embedded.size())},
         {"template_sha256", hash_sha256_hex(tpl.source.data(), tpl.source.size())},
@@ -143,6 +148,7 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
         {"cache_prompt", false}, {"context", "new_per_activation"}, {"sampler", "new_greedy_per_activation"},
         {"seed", 42}, {"uses_randomness", false}, {"temperature", 0}, {"max_tokens", limit},
         {"n_ctx", cp.n_ctx}, {"n_seq_max", cp.n_seq_max}, {"threads", cp.n_threads}, {"flash_attention", true},
+        {"swa_full", cp.swa_full}, {"n_ubatch", cp.n_ubatch}, {"n_batch", cp.n_batch},
         {"eog_ids", eog}, {"calls_per_request", 1}, {"operations_enabled", false},
     };
     mfos::experiment engine{model.get(), device, tpl, cp, static_cast<size_t>(limit), stops, interrupted, {}};

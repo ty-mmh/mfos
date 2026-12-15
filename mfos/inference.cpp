@@ -164,6 +164,7 @@ response experiment::generate(const std::vector<json> & messages, const observer
     std::vector<llama_token> sampled;
     common_chat_input chunk;
     size_t fed = 0;
+    size_t evaluated_bytes = 0;
     size_t stop_offset = std::string::npos;
     double first = 0, last = 0;
     json visible = nullptr;
@@ -217,6 +218,7 @@ response experiment::generate(const std::vector<json> & messages, const observer
         if (!process("generation", {token})) {
             break;
         }
+        evaluated_bytes = chunk.size();
     }
     const size_t complete_bytes = safe_end(chunk.text, {});
     const size_t end = std::min(complete_bytes, stop_offset);
@@ -227,6 +229,7 @@ response experiment::generate(const std::vector<json> & messages, const observer
     }
     observe("generation_trace", {
         {"sampled_ids", sampled}, {"begin", ids.size()}, {"evaluated_end", previous.size()},
+        {"evaluated_bytes", evaluated_bytes},
         {"raw_text", chunk.text.substr(0, complete_bytes)}, {"incomplete_bytes", chunk.size() - complete_bytes},
         {"first_visible_ms", visible},
         {"first_sample_ms", sampled.empty() ? json(nullptr) : json(first)},
