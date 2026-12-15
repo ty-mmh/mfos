@@ -1,0 +1,34 @@
+{
+    "history": [
+        {
+            "id": "original",
+            "role": "assistant",
+            "author": "sample-model",
+            "created_ms": -2000,
+            "origin": "model",
+            "text": "観測は21時15分からです。"
+        },
+        {
+            "id": "edited",
+            "role": "assistant",
+            "author": "fixture",
+            "created_ms": -1000,
+            "origin": "replacement",
+            "replaces": "original",
+            "text": "観測は21時15分からです。"
+        }
+    ],
+    "turns": [
+        {
+            "at_ms": 0,
+            "text": "35分遅らせると何時？",
+            "reply": {"text": "21時50分です。", "end": "normal"}
+        },
+        {
+            "at_ms": 1000,
+            "text": "変更後の時刻をもう一度教えて。",
+            "reply": {"text": "21時50分です。", "end": "normal"}
+        }
+    ],
+    "until_ms": 3601000
+}
