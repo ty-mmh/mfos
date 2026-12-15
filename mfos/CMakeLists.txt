@@ -9,7 +9,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 function(mfos_experiment target)
-    set(sources ${ARGN} host.cpp host.h record.cpp record.h CMakeLists.txt)
+    set(sources ${ARGN} host.cpp host.h lookup.cpp record.cpp record.h CMakeLists.txt)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${sources})
     foreach (file IN LISTS sources)
         file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${file}" digest)
@@ -18,6 +18,9 @@ function(mfos_experiment target)
     string(SHA256 source_digest "${digests}")
     add_executable(${target} ${sources})
     target_compile_features(${target} PRIVATE cxx_std_17)
+    if (MSVC)
+        target_compile_options(${target} PRIVATE /utf-8)
+    endif()
     target_link_libraries(${target} PRIVATE vendor::nlohmann)
     target_compile_definitions(${target} PRIVATE
         MFOS_REVISION="${BUILD_COMMIT}"
@@ -56,4 +59,6 @@ if (BUILD_TESTING AND MFOS_BUILD_A1)
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_a4.py" "$<TARGET_FILE:mfos-a1>")
     add_test(NAME mfos-a4-errors
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_a4_errors.py" "$<TARGET_FILE:mfos-a1>")
+    add_test(NAME mfos-a5-fixed
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_a5_fixed.py" "$<TARGET_FILE:mfos-a1>")
 endif()

@@ -18,6 +18,7 @@ struct experiment {
 
     // Only the token IDs cross activations, for comparison. No context or sampler survives.
     std::vector<llama_token> previous;
+    json tools = nullptr;
     response generate(const std::vector<json> & messages, const observer & observe);
 };
 

@@ -79,9 +79,17 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
     const auto until = mfos::timestamp(scenario.at("until_ms"));
     const auto stops = scenario.at("stop_strings").get<std::vector<std::string>>();
     const bool swa_full = scenario.value("swa_full", false);
-    if (scenario.size() != 5 + scenario.count("swa_full") || !scenario.at("history").is_array() || !scenario.at("turns").is_array() ||
+    if (scenario.size() != 5 + scenario.count("swa_full") + scenario.count("lookup") ||
+        !scenario.at("history").is_array() || !scenario.at("turns").is_array() ||
         limit < 1 || limit > 160 || scenario.at("turns").empty()) {
         throw std::invalid_argument("invalid scenario or generation budget");
+    }
+    std::optional<mfos::lookup_probe> lookup;
+    if (scenario.contains("lookup")) {
+        if (scenario.at("turns").size() != 1 || !scenario.at("history").empty() || !stops.empty()) {
+            throw std::invalid_argument("lookup expects a single user turn, no history or custom stops");
+        }
+        lookup = mfos::read_lookup(scenario.at("lookup"));
     }
     for (const auto & stop : stops) {
         if (stop.empty()) {
@@ -137,7 +145,7 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
     cp.swa_full = swa_full;
     cp.n_threads = cp.n_threads_batch = 8;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    const json settings = {
+    json settings = {
         {"backend", "libllama"}, {"clock", "virtual_ms"}, {"performance_clock", "steady_clock"},
         {"device", ggml_backend_dev_description(device)}, {"gpu_layers_requested", "all"},
         {"architecture", arch}, {"quantization", "Q4_K_M"}, {"model_sha256", model_digest},
@@ -152,15 +160,23 @@ void run(const char * path, const char * input, const char * dir, diagnostics & 
         {"eog_ids", eog}, {"calls_per_request", 1}, {"operations_enabled", false},
     };
     mfos::experiment engine{model.get(), device, tpl, cp, static_cast<size_t>(limit), stops, interrupted, {}};
+    if (lookup) {
+        mfos::configure_lookup(settings);
+        engine.tools = settings.at("tools");
+    }
     bool failed = false;
     auto generate = [&](const std::vector<json> & messages, const mfos::observer & observe) {
         auto result = engine.generate(messages, observe);
+        if (lookup && interrupted && result.end != "host_stop") {
+            result.end = "host_stop";
+            result.evidence = {{"stage", "before_dispatch"}, {"signal", "SIGINT"}};
+        }
         result.evidence["diagnostics"] = log.take();
         failed |= result.end == "inference_error" || result.end == "host_stop";
         return result;
     };
-    const auto counts = mfos::capture(dir, 2, settings, scenario, [&](const mfos::event_sink & sink) {
-        mfos::run_session(scenario.at("history"), turns, until, generate, sink, load);
+    const auto counts = mfos::capture(dir, lookup ? 5 : 2, settings, scenario, [&](const mfos::event_sink & sink) {
+        mfos::run_session(scenario.at("history"), turns, until, generate, sink, load, nullptr, lookup ? &*lookup : nullptr);
     });
     if (failed) {
         throw std::runtime_error("inference interrupted or failed, see events.jsonl");

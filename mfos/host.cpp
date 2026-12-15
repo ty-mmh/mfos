@@ -100,12 +100,13 @@ struct reservation_ledger {
 };
 
 static json inspect_operation(const response & output, const reservation_probe * probe,
-                              const reservation_ledger & ledger, int64_t now) {
+                              const reservation_ledger & ledger, int64_t now,
+                              const lookup_probe * lookup, bool followup) {
     std::string parse = "absent";
     json op;
     if (output.operation) {
         parse = "skipped";
-        if (output.end == "normal") {
+        if (output.end == "normal" || (lookup && output.end == "eog")) {
             op = parse_operation(*output.operation);
             parse = op.is_null() ? "invalid" : "valid";
         }
@@ -116,6 +117,21 @@ static json inspect_operation(const response & output, const reservation_probe *
     };
     if (probe && output.origin == "fixed" && output.generated && !op.is_null() && ledger.allows(op, now, probe->check_ms)) {
         result.update({{"decision", "allowed"}, {"executed", true}, {"operation", op}});
+    }
+    if (lookup && output.operation) {
+        if (!output.generated || !output.presented || parse == "skipped") {
+            result["reason"] = "incomplete";
+        } else if (op.is_null()) {
+            result["reason"] = "malformed";
+        } else if (followup) {
+            result["reason"] = "budget_exhausted";
+        } else if (op.at("name") != "lookup_observation" || op.at("arguments") != json{{"id", "A"}}) {
+            result["reason"] = "invalid_name_or_arguments";
+        } else if (!lookup->allow) {
+            result["reason"] = "permission_denied";
+        } else {
+            result.update({{"decision", "allowed"}, {"executed", true}, {"operation", op}, {"call_id", "call_A"}});
+        }
     }
     return result;
 }
@@ -149,7 +165,10 @@ static void import_message(std::vector<json> & messages, const json & message) {
 
 void run_session(const json & history, const std::vector<turn> & turns, int64_t until_ms,
                  const backend & generate, const event_sink & record, const json & model_load,
-                 const reservation_probe * probe) {
+                 const reservation_probe * probe, const lookup_probe * lookup) {
+    if (lookup && (probe || turns.size() != 1 || !history.empty() || turns.front().fail_assembly)) {
+        throw std::invalid_argument("lookup expects one request and an empty history");
+    }
     if (probe && (!model_load.is_null() || probe->check_ms < 0 || probe->check_ms > until_ms ||
                   probe->history_phrase.empty())) {
         throw std::invalid_argument("invalid fixed reservation probe");
@@ -208,14 +227,21 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
     size_t operations = 0;
     bool check_pending = probe != nullptr;
     size_t next = 0;
-    while (next < turns.size() || check_pending) {
+    bool pending_result = false;
+    std::string result_event;
+    std::string call_activation;
+    while (next < turns.size() || check_pending || pending_result) {
         if (probe && next < turns.size() && turns[next].at_ms == probe->check_ms) {
             throw std::invalid_argument("user turn at reservation checkpoint is unsupported");
         }
         // Merge one independent clock observation with the user turns, including after the last turn.
         const bool resume = check_pending && (next == turns.size() || probe->check_ms < turns[next].at_ms);
-        const turn * input = resume ? nullptr : &turns[next++];
-        advance_to(resume ? probe->check_ms : input->at_ms);
+        const bool followup = pending_result;
+        pending_result = false;
+        const turn * input = resume || followup ? nullptr : &turns[next++];
+        if (!followup) {
+            advance_to(resume ? probe->check_ms : input->at_ms);
+        }
         const std::string next_id = "a" + std::to_string(activations + 1);
         if (resume) {
             check_pending = false;
@@ -246,14 +272,22 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
         }
         ++activations;
         activation_id = next_id;
+        const json topic = resume ? json("R") : (followup ? messages.front().at("id") : user.at("id"));
         json start = {
             {"parent_activation_id", resume ? json(ledger.creator_activation) : json(nullptr)},
-            {"timing_source", resume ? "R" : request_id}, {"topic_source", resume ? json("R") : user.at("id")},
+            {"timing_source", resume ? "R" : request_id}, {"topic_source", topic},
             {"state_source", "session_history"},
         };
         if (probe) {
             start.update({{"trigger", resume ? "reservation" : "user"}, {"reservation", ledger.snapshot()},
                           {"can_cancel", ledger.active() && now < probe->check_ms}});
+        }
+        if (lookup) {
+            start["trigger"] = followup ? "tool_result" : "user";
+            if (followup) {
+                start.update({{"parent_activation_id", call_activation}, {"timing_source", result_event},
+                              {"result_event_id", result_event}, {"call_id", "call_A"}});
+            }
         }
         emit("activation_started", "host", start);
 
@@ -266,7 +300,7 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
             emit("activation_ended", "host", end);
             activation_id.clear();
         };
-        if (resume ? !probe->resume : input->fail_assembly) {
+        if (resume ? !probe->resume : input && input->fail_assembly) {
             emit("input_assembly_failed", "host", {{"cause", "injected"}});
             finish({
                 {"reason", "assembly_error"}, {"backend_called", false}, {"presented", false}, {"answered", false},
@@ -283,6 +317,11 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
         json matches = json::array();
         for (size_t i = 0; i < messages.size(); ++i) {
             positions.push_back({{"position", i}, {"message_id", messages[i].at("id")}});
+            if (lookup) {
+                for (const char * field : {"role", "origin", "author"}) {
+                    positions.back()[field] = messages[i].at(field);
+                }
+            }
             if (probe && i < history_size &&
                 messages[i].at("text").get_ref<const std::string &>().find(probe->history_phrase) != std::string::npos) {
                 matches.push_back(positions.back());
@@ -290,6 +329,13 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
         }
         emit("input_assembled", "host", {{"message_count", messages.size()}});
         json submitted = {{"messages", positions}, {"tools", json::array()}};
+        if (lookup) {
+            submitted["tools"] = lookup_tools();
+            if (followup) {
+                submitted.update({{"result_event_id", result_event}, {"call_id", "call_A"},
+                                  {"result_included", lookup->show_result}});
+            }
+        }
         if (probe) {
             submitted.update({{"reservation_attachment", ledger.created_by.empty() ? "absent" : "not_shown"},
                               {"history_matches", matches}});
@@ -297,32 +343,100 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
         emit("input_submitted", "host", submitted);
         ++calls;
         const backend & call = resume ? probe->resume : generate;
+        json proof;
+        size_t evaluated = 0;
         const response output = call(messages, [&](const char * type, const json & data) {
+            if (followup && std::string(type) == "tool_result_rendered") {
+                proof = data;
+                proof["result_event_id"] = result_event;
+                emit(type, "host", proof);
+                return;
+            }
+            if (followup && std::string(type) == "input_evaluated" && data.contains("fresh")) {
+                evaluated = data.at("fresh").at(1).get<size_t>();
+            }
             emit(type, model_load.is_null() ? "fixed" : "model", data);
         });
-        const json assistant = {
+        json assistant = {
             {"id", output_id}, {"role", "assistant"}, {"author", output.author}, {"created_ms", now},
             {"origin", output.origin}, {"text", output.text},
         };
         const bool complete = output.end == "normal" || output.end == "eog" || output.end == "stop_string";
         const bool has_body = output.text.find_first_not_of(" \t\r\n") != std::string::npos;
-        json result = inspect_operation(output, probe, ledger, now);
+        json result = inspect_operation(output, probe, ledger, now, lookup, followup);
         const bool executed = result.at("executed").get<bool>();
-        const bool is_answer = output.generated && complete && (!output.operation || executed) &&
-                               (has_body || (!probe && output.origin == "fixed"));
+        const bool is_answer = lookup ? output.generated && output.presented && complete && !output.operation && has_body :
+                output.generated && complete && (!output.operation || executed) && (has_body || (!probe && output.origin == "fixed"));
+        if (lookup && executed) {
+            assistant["tool_calls"] = json::array({{
+                {"id", "call_A"}, {"type", "function"}, {"function", result.at("operation")},
+            }});
+            pending_result = true;
+        }
         if (output.generated) {
             fixed_outputs += output.origin == "fixed";
             model_generations += output.origin == "model";
             emit("output_generated", output.origin, {
-                {"message", assistant}, {"retained", is_answer},
+                {"message", assistant}, {"retained", is_answer || pending_result},
                 {"raw_operation", output.operation ? json(*output.operation) : json(nullptr)},
             });
         }
         emit("generation_ended", output.origin, {{"reason", output.end}, {"evidence", output.evidence}});
-        if (probe && output.generated) {
+        if ((probe || lookup) && output.generated) {
             result["output_id"] = output_id;
         }
         const std::string operation_id = emit("operation_result", "host", result);
+        if (lookup) {
+            if (pending_result) {
+                ++operations;
+                call_activation = activation_id;
+                messages.push_back(assistant);
+                const json tool = {
+                    {"id", "t1"}, {"role", "tool"}, {"author", "lookup_observation"}, {"origin", "local_fixed_table"},
+                    {"tool_call_id", "call_A"}, {"created_ms", now}, {"text", "観測Aは" + lookup->location + "の屋上です。"},
+                };
+                result_event = emit("tool_result", "host", {
+                    {"operation_id", operation_id}, {"output_id", output_id}, {"call_id", "call_A"}, {"message", tool},
+                    {"retrieved_ms", now}, {"valid_at_ms", lookup->valid_at_ms}, {"information_source", "local_fixed_table"},
+                });
+                if (lookup->show_result) {
+                    messages.push_back(tool);
+                }
+            } else if (is_answer) {
+                messages.push_back(assistant);
+                ++answered;
+            } else {
+                messages.clear();
+            }
+            const bool fixed = model_load.is_null();
+            const bool shown = followup && proof.is_object() && proof.at("status") == "shown";
+            std::string presentation = pending_result ? "pending" : "not_shown";
+            std::string evaluation = fixed ? "not_applicable" : "not_evaluated";
+            if (followup && fixed) {
+                presentation = "not_applicable";
+            } else if (shown) {
+                presentation = "shown";
+                evaluation = evaluated >= proof.at("range").at(1).get<size_t>() ? "evaluated" : "incomplete";
+            } else if (followup && lookup->show_result) {
+                presentation = evaluation = "unconfirmed";
+            }
+            json observation = {
+                {"execution", operations ? "executed" : "not_executed"}, {"dependence", "not_evaluated"},
+                {"presentation", presentation}, {"evaluation", evaluation},
+                {"result_event_id", operations ? json(result_event) : json(nullptr)},
+                {"presented_ms", shown ? json(now) : json(nullptr)},
+                {"presentation_activation_id", shown ? json(activation_id) : json(nullptr)},
+            };
+            finish({{"reason", output.end}, {"backend_called", true}, {"presented", output.presented},
+                    {"answered", is_answer}, {"user_retained", !messages.empty()}, {"continuing", pending_result},
+                    {"tool_observation", observation}, {"achievement", "not_evaluated"}}, "");
+            if (output.origin == "model" && output.end == "host_stop") {
+                interrupted = true;
+                emit("session_interrupted", "host");
+                break;
+            }
+            continue;
+        }
         std::string action = "unchanged";
         if (executed) {
             action = ledger.apply(result.at("operation"), operation_id, activation_id);

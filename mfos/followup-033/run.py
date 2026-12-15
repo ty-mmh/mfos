@@ -93,8 +93,10 @@ def tools():
                     yield case(prefix + role + "_" + side, base + [result], "direct", **options)
 
 
-def render(directory, exe, gguf, stem, cases, pieces):
+def render(directory, exe, gguf, stem, cases, pieces, *, token_attributes=False):
     suite = dict(cases=list(cases), pieces=pieces)
+    if token_attributes:
+        suite["token_attributes"] = True
     data = json.dumps(suite, ensure_ascii=False, indent=2).encode("utf-8")
     (directory / (stem + "_input.json")).write_bytes(data)
 

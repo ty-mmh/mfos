@@ -8,7 +8,7 @@ using mfos::json;
 using mfos::prompt_template;
 using mfos::rendered_prompt;
 
-// Tool messages bypass the text-only host. Cross-check this path against render_prompt on ordinary inputs.
+// Independent reference path. Empty definitions and role combinations may bypass the host.
 static rendered_prompt direct(const prompt_template & tpl, const json & row) {
     common_chat_templates_inputs inputs;
     inputs.use_jinja = true;
@@ -82,9 +82,15 @@ static json run(const char * path, const json & suite) {
         auto & out = report["cases"][key];
         try {
             if (row.at("path") == "mfos") {
-                out = record(mfos::render_prompt(tpl, row.at("messages").get<std::vector<json>>()));
+                const auto messages = row.at("messages").get<std::vector<json>>();
+                const json tools = row.contains("tool") ? json::array({row.at("tool")}) : json(nullptr);
+                const auto rendered = mfos::render_prompt(tpl, messages, tools);
+                out = record(rendered);
                 const bool same = out == record(direct(tpl, row));
                 out["matches_direct"] = same;
+                if (!tools.empty() && !messages.empty() && messages.back().at("role") == "tool") {
+                    out["result_trace"] = mfos::trace_result(tpl, messages, tools, rendered);
+                }
             } else if (row.at("path") == "direct") {
                 out = record(direct(tpl, row));
             } else {
@@ -99,10 +105,22 @@ static json run(const char * path, const json & suite) {
     }
     for (const auto & item : suite.at("pieces")) {
         const auto s = item.get<std::string>();
+        const auto body = common_tokenize(tpl.vocab, s, false, false);
+        const auto markup = common_tokenize(tpl.vocab, s, false, true);
         report["pieces"][s] = {
-            {"input", common_tokenize(tpl.vocab, s, false, false)},
-            {"template", common_tokenize(tpl.vocab, s, false, true)},
+            {"input", body},
+            {"template", markup},
         };
+        if (suite.value("token_attributes", false)) {
+            for (const auto * ids : {&body, &markup}) {
+                for (const auto id : *ids) {
+                    report["tokens"][std::to_string(id)] = {
+                        {"attr", llama_vocab_get_attr(tpl.vocab, id)},
+                        {"eog", llama_vocab_is_eog(tpl.vocab, id)},
+                    };
+                }
+            }
+        }
     }
     return report;
 }

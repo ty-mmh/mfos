@@ -20,6 +20,8 @@ struct rendered_prompt {
     json parts = json::array();
 };
 
-rendered_prompt render_prompt(const prompt_template & tpl, const std::vector<json> & messages);
+rendered_prompt render_prompt(const prompt_template & tpl, const std::vector<json> & messages, const json & tools = nullptr);
+json trace_result(const prompt_template & tpl, const std::vector<json> & messages, const json & tools,
+                  const rendered_prompt & rendered);
 
 } // namespace mfos

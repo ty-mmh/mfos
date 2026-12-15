@@ -21,6 +21,9 @@ const json fixed_settings = {
 
 static json settings_for(const json & script) {
     json settings = fixed_settings;
+    if (script.contains("lookup")) {
+        mfos::configure_lookup(settings);
+    }
     if (script.contains("reservation")) {
         settings["operations_enabled"] = true;
         settings["reservation"] = {
@@ -59,10 +62,15 @@ static mfos::response present(const mfos::response & reply, const mfos::observer
 }
 
 static void simulate(const json & script, const mfos::event_sink & sink) {
-    if (script.size() != 3 + script.count("reservation") || !script.at("history").is_array() || !script.at("turns").is_array()) {
-        throw std::invalid_argument("expected history, turns, until_ms and optional reservation");
+    if (script.size() != 3 + script.count("reservation") + script.count("lookup") ||
+        !script.at("history").is_array() || !script.at("turns").is_array()) {
+        throw std::invalid_argument("invalid fixed scenario");
     }
     const auto until_ms = timestamp(script.at("until_ms"));
+    std::optional<mfos::lookup_probe> lookup;
+    if (script.contains("lookup")) {
+        lookup = mfos::read_lookup(script.at("lookup"));
+    }
     std::optional<mfos::reservation_probe> probe;
     if (script.contains("reservation")) {
         const auto & spec = script.at("reservation");
@@ -79,28 +87,39 @@ static void simulate(const json & script, const mfos::event_sink & sink) {
     std::vector<mfos::turn> turns;
     std::vector<mfos::response> replies;
     for (const auto & item : script.at("turns")) {
-        if (item.size() != 3) {
+        if (item.size() != 3 + (lookup ? item.count("followup") : 0)) {
             throw std::invalid_argument("expected at_ms, text and either reply or fail_assembly");
         }
         const bool fail = item.value("fail_assembly", false);
         turns.push_back({timestamp(item.at("at_ms")), item.at("text").get<std::string>(), fail});
         if (!fail) {
             replies.push_back(fixed_reply(item.at("reply")));
+            if (lookup && item.contains("followup")) {
+                replies.push_back(fixed_reply(item.at("followup")));
+            }
         }
     }
 
     size_t next = 0;
     auto generate = [&](const std::vector<json> &, const mfos::observer & observe) {
+        if (next == replies.size()) {
+            throw std::invalid_argument("an accepted lookup requires a fixed followup");
+        }
         return present(replies.at(next++), observe);
     };
-    mfos::run_session(script.at("history"), turns, until_ms, generate, sink, nullptr, probe ? &*probe : nullptr);
+    mfos::run_session(script.at("history"), turns, until_ms, generate, sink, nullptr,
+                      probe ? &*probe : nullptr, lookup ? &*lookup : nullptr);
+}
+
+static int version_for(const json & script) {
+    return script.contains("lookup") ? 5 : script.contains("reservation") ? 4 : 1;
 }
 
 static void check_manifest(const json & run) {
     const auto id = run.at("run_id").get<std::string>();
     const auto & build = run.at("build");
     const auto & script = run.at("scenario");
-    if (run.size() != 6 || run.at("schema_version").dump() != (script.contains("reservation") ? "4" : "1") ||
+    if (run.size() != 6 || run.at("schema_version").dump() != std::to_string(version_for(script)) ||
         run.at("settings").dump() != settings_for(script).dump() ||
         id.empty() || run.at("session_id") != id + "-s1" || build.size() != 4) {
         throw std::invalid_argument("unsupported or inconsistent run manifest");
@@ -162,7 +181,7 @@ int main(int argc, char ** argv) {
         json counts;
         if (argc == 4 && std::string(argv[1]) == "run") {
             const auto scenario = mfos::read_json(argv[2]);
-            const int version = scenario.contains("reservation") ? 4 : 1;
+            const int version = version_for(scenario);
             counts = mfos::capture(argv[3], version, settings_for(scenario), scenario, [&](const mfos::event_sink & sink) {
                 simulate(scenario, sink);
             });

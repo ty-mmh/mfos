@@ -73,7 +73,7 @@ Qwenでは「12です。」の前の `<think>\n\n</think>\n\n` が、どちら�
 初回はWindowsでA3のCUDAビルドのライブラリを使った。共有版は同じPCでCUDAを無効にして新規ビルドした。どちらも `vocab_only=true` でGGUFを1本ずつ読み、各モデルでA3の基準3件、通知20件、連結対照4件、ツール合成45件を処理した。重複する対照を含む。共有版は各組を別プロセスで2回描画して出力の全バイトを照合した。さらに、初回の保存結果と共有版の `cases` をJSONとして比較し、両モデル計144件すべてが一致した。末尾 `system` のエラー1件を含む。
 
 - [入力の組み立て](run.py)　初回はA3・A4のイベントから `input_submitted` の順に発話を取り出した。共有版は [通常対話](../qwen.json)、[特殊文字](../qwen-special.json)、A3で報告した第1回答、[予約例](../reservation.json)から再構成する。A4の `ledger` と同じく、最初の回答本文を「承知しました。」に替える。ローカルの過去ログは不要。
-- [描画](probe.cpp)　通常入力には [MFOSの `render_prompt`](../prompt.cpp#L18-L51) を使う。現行ホストが取り込めない構造化要求と `tool` は `common_chat_session` に直接渡す。通常入力を両経路で照合する。Jinja有効、思考オフ、生成用接尾部あり。`input` 区間では特殊トークンを解析せず、`template` 区間では解析する。`begin/end` はID列の半開区間。GemmaのBOSは外付け。
+- [描画](probe.cpp)　通常入力には [MFOSの `render_prompt`](../prompt.cpp#L18) を使う。A5前のホストが取り込めなかった構造化要求と `tool` は `common_chat_session` に直接渡す。通常入力を両経路で照合する。Jinja有効、思考オフ、生成用接尾部あり。`input` 区間では特殊トークンを解析せず、`template` 区間では解析する。`begin/end` はID列の半開区間。GemmaのBOSは外付け。A5の[構造用タグの追加試験](TAGS.md)では、構造化要求と結果も両経路で照合した。
 - [照合](verify.py)　A3の通常2入力と特殊文字1入力について、`text`、`suffix`、`parts`、`ids`、`template_stops` の5項目をモデル別にまとめ、保存済みのA3記録から計算したSHA-256と照合する。長さはQwenで53・143・39、Gemmaで54・142・35。ツール定義は `empty`（空の一覧を明示）、`default`（省略）、`defined`（1関数を宣言）。前二つは各モデル15件ずつすべて一致した。
 - [Jinja2の対照](jinja_check.py)　[Qwen 4Bの例示版](../../models/templates/Qwen3.5-4B.jinja)・[Gemma 31Bの例示版](../../models/templates/google-gemma-4-31B-it.jinja)と各GGUFの埋め込み版で、通知20件、連結対照4件、`empty` 15件を描画する。`SandboxedEnvironment` で `trim_blocks` と `lstrip_blocks` を有効にした。埋め込み版は両モデルとも39件すべてllama.cppのBOS込み文字列またはエラー内容と一致。例示版はGemmaの連続回答の3件（同一入力の再掲を含む）だけに差があった。
 - [HTML比較表の生成](view.py)　16組の文字列、区間の出所、ID列を左右に並べ、最初に違う文字とIDを別々に強調する。

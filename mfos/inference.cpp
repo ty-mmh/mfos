@@ -78,14 +78,55 @@ static json compare_input(const std::vector<llama_token> & previous, const rende
     };
 }
 
+static void finish_lookup(common_chat_session & session, const llama_vocab * vocab, const common_chat_input & chunk,
+                          response & result, const observer & observe) {
+    json trace = {{"status", "incomplete"}, {"stop", result.end}, {"calls", json::array()}};
+    if (result.end == "eog" || result.end == "stop_string") {
+        // Do not reuse a partial streaming parse as authority for execution.
+        auto full = chunk;
+        full.prepend(common_chat_input_tokenize(vocab, session.generation_prompt()));
+        try {
+            common_peg_parse_context ctx(full.text, full.tokens, COMMON_PEG_PARSE_FLAG_COMPLETE);
+            const auto parsed = session.parser().parse(ctx);
+            trace["bytes"] = full.size();
+            trace["consumed"] = parsed.end;
+            if (!parsed.success() || parsed.end != full.size() || !parsed.invalid_utf8.empty()) {
+                throw std::invalid_argument("incomplete parse");
+            }
+            const auto & message = session.finish(chunk);
+            result.text = message.content;
+            for (const auto & call : message.tool_calls) {
+                trace["calls"].push_back({{"name", call.name}, {"arguments", call.arguments}, {"model_id", call.id}});
+            }
+            if (!message.tool_calls.empty()) {
+                if (message.tool_calls.size() != 1 || result.end != "eog") {
+                    throw std::invalid_argument("expected one complete call at EOG");
+                }
+                const auto & call = message.tool_calls.front();
+                const auto args = parse_json(call.arguments);
+                result.operation = json{{"name", call.name}, {"arguments", args}}.dump();
+            }
+            trace["status"] = "complete";
+        } catch (const std::exception & e) {
+            result.end = "parse_error";
+            trace["status"] = "invalid";
+            trace["reason"] = e.what();
+        }
+    }
+    observe("tool_parse", trace);
+}
+
 response experiment::generate(const std::vector<json> & messages, const observer & observe) {
     const auto start = clock_type::now();
     auto elapsed = [&]() { return std::chrono::duration<double, std::milli>(clock_type::now() - start).count(); };
     if (interrupted) {
         return {"libllama", "model", "", "host_stop", std::nullopt, {{"signal", "SIGINT"}}, false, false};
     }
-    auto prompt = render_prompt(tpl, messages);
+    auto prompt = render_prompt(tpl, messages, tools);
     observe("input_rendered", compare_input(previous, prompt, tpl.vocab));
+    if (!tools.empty() && messages.back().at("role") == "tool") {
+        observe("tool_result_rendered", trace_result(tpl, messages, tools, prompt));
+    }
     previous.clear();
     const auto & ids = prompt.tokens;
     response result{"libllama", "model", "", "inference_error", std::nullopt, nullptr, false, false};
@@ -204,7 +245,7 @@ response experiment::generate(const std::vector<json> & messages, const observer
             break;
         }
         const size_t end = safe_end(chunk.text, stop_strings);
-        if (visible.is_null() && end > fed) {
+        if (tools.empty() && visible.is_null() && end > fed) {
             const auto & partial = prompt.session.feed(chunk.substr(fed, end - fed));
             fed = end;
             if (partial.content.find_first_not_of(" \t\r\n") != std::string::npos) {
@@ -223,8 +264,15 @@ response experiment::generate(const std::vector<json> & messages, const observer
     const size_t complete_bytes = safe_end(chunk.text, {});
     const size_t end = std::min(complete_bytes, stop_offset);
     result.generated = !sampled.empty();
-    result.text = prompt.session.finish(chunk.substr(fed, end - fed)).content;
-    if (visible.is_null() && result.text.find_first_not_of(" \t\r\n") != std::string::npos) {
+    if (tools.empty()) {
+        result.text = prompt.session.finish(chunk.substr(fed, end - fed)).content;
+    } else {
+        if (result.end == "eog" && end != chunk.size()) {
+            result.end = "parse_error";
+        }
+        finish_lookup(prompt.session, tpl.vocab, chunk.substr(0, end), result, observe);
+    }
+    if (tools.empty() && visible.is_null() && result.text.find_first_not_of(" \t\r\n") != std::string::npos) {
         visible = elapsed();
     }
     observe("generation_trace", {

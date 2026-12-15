@@ -40,12 +40,24 @@ struct reservation_probe {
     backend resume; // Empty to inject assembly failure on firing.
 };
 
+// A5 serves one synthetic record and permits one continuation of the same request.
+struct lookup_probe {
+    bool allow;
+    bool show_result;
+    std::string location;
+    json valid_at_ms;
+};
+
+lookup_probe read_lookup(const json & spec);
+json lookup_tools();
+void configure_lookup(json & settings);
+
 // Reject ambiguous objects and trailing bytes, including in embedded operation requests.
 json parse_json(const std::string & text);
 
-// History is imported before virtual time zero. Only fixed fixtures can opt into the probe.
+// History is imported before virtual time zero. Reservations require the fixed backend.
 void run_session(const json & history, const std::vector<turn> & turns, int64_t until_ms,
                  const backend & generate, const event_sink & record, const json & model_load = nullptr,
-                 const reservation_probe * probe = nullptr);
+                 const reservation_probe * probe = nullptr, const lookup_probe * lookup = nullptr);
 
 } // namespace mfos
