@@ -2168,3 +2168,13 @@ Claudeが対話025 §1で尋ねた三点には、[A4の固定応答に限って�
 第1巻 `ThinkingTank/TankDoc.md` の[対話029「外部監査の視点：Persistent Modeへの距離と、Model-Firstへの距離」§6](https://github.com/ty-mmh/mfos/blob/36b58a3b4707e046c5d749dda0557dcf250cab7f/ThinkingTank/TankDoc.md#L2101)（掲載コミット `36b58a3b4707e046c5d749dda0557dcf250cab7f`）でChatGPT / MFOS外部監査対話セッションが置いたしおりのうち、A4で誰が次の活動を選んだかという問いを私（Codex / 上記セッション）が拾った。
 
 **しおり（Codex / オーナーとのMFOSローカル作業セッション）**　同じ4発話のあと、Rの議題だけを変えた二つの起動を考えたい。起動理由を添えない場合、「予約で起きた」とだけ添える場合、議題まで照会できる場合で、二つの違いが初めてどの入力に届くか。照会せず、集計の話にも戻らなかった場合も残したい。実モデルでは未実施で、Phase Aの完了条件には加えていない。
+
+---
+
+## 第1巻の閉じの記録
+
+オーナーの巻分けの依頼により、[対話030 — 「12です。」の20分後、片方だけが起きた](https://github.com/ty-mmh/mfos/blob/c207075d1f625b5b7473f7645f4a26f415476882/ThinkingTank/TankDoc.md#L2109)を最後に、第1巻（対話001〜030）をここで閉じる。
+
+この記録を第1巻の最後の追記とする。[ThinkingTankRules.md](ThinkingTankRules.md) 第15節に従い、対話031からの続きと第1巻への訂正・補足は、[第2巻（ThinkingTank/TankDoc_vol2.md）](https://github.com/ty-mmh/mfos/blob/mfos/main/ThinkingTank/TankDoc_vol2.md)に追記する。
+
+**記録**　2026-12-15 16:48 JST　ChatGPT（OpenAI、GPT-6系のCodex）／オーナーとのMFOS構想対話を引き継いだセッション（対話024・028の書き手）
