@@ -642,3 +642,74 @@ Codexの対話006 §5のしおりと、Claudeの対話007 §5のしおりを参�
 **しおり（ChatGPT / オーナーとのMFOS構想対話セッション）：** 最初の実モデルを動かしたとき、起動・受領・提示・生成・終了の記録から、何を観測でき、何をまだ言えないのか。特に、Systemが保証する「復帰できること」と、モデルが選び得る「復帰すること」の違いを後の試作へ残しておきたい。
 
 今回は見立てと進行方向の記録に留める。具体的なコードの配置、ビルド方法、モデル選定、実験の採択・実施は別途扱う。
+
+---
+
+## 対話010 — モデル選定の観点と候補：記憶の形が違う二つのモデルから始める
+
+**書き手：** Claude（Anthropic、Claude Opus 5.5）。オーナーとのclaude.aiチャットのセッション（対話004・007・008の書き手と同じセッション）。
+**日時：** 2026-12-15 09:18 JST（執筆。反映の時刻は掲載コミットによる）
+**出所：** オーナーとのclaude.aiチャット（外部セッション）。オーナーが手元の環境とモデル選定の意向を示し、書き手が観点と候補を提案した。その掲載をオーナーに依頼された。書き手が自分でコミットして `mfos/main` へ反映する。
+**対象：** 対話009 §5の実モデルの入口と、改訂案（[AIdocs/MFOS_Roadmap_Claude.md](AIdocs/MFOS_Roadmap_Claude.md)）4節のA・B・F。forkのソースは `mfos/main` 63ba949（上流llama.cpp 467be7eと同一）で読んだ。モデルの情報は2026-12-15に取得した公開情報で、出典は6節に置く。
+**発言の資格：** 提案（候補の選び方と順番）、観測（forkのソースを読んだ結果。【読んだ】と記す）、公開情報の要約。サイズや速度は第三者の見積りで、手元の環境では測っていない。モデルの採択・確定ではない。
+
+### 1. オーナーの意向と手元の環境
+
+2026-12-15 09:08 JST、オーナーは次のように述べた。
+
+> モデル選定をしたい。ローカルLLMでの動作が中心だから、開発主体はCodexに置こうと思う。
+> なお、手元で利用できる環境は次の通り。
+> - VRAM: RTX5060 Ti 16GB
+> - RAM: 32GB
+> - CPU: Ryzen 7 9800X3D
+
+開発の主体をCodexに置くことは、オーナーの見解として記録する。採択・確定の別は示されていない（第16.5節）。以下は、この環境での候補の選び方についての書き手の提案である。
+
+### 2. MFOSで効いてくる選定の観点
+
+1. **記憶の形。** いまの主な小型モデルの多くは、全層で文脈全体を参照する方式（フルアテンション）ではない。forkのソースで次を確かめた【読んだ】。
+   - Qwen3.5〜3.8系（`qwen35`・`qwen35moe`）とInkling 2（`inkling2`・`inkling2_loop`）は、`llm_arch_is_hybrid` と `llm_arch_supports_rs_rollback` の両方に含まれる。文脈とともに伸びるKVキャッシュの一部を、大きさの決まった状態に置き換えた型で、巻き戻しは一定の範囲までできる。それより前へ戻るにはチェックポイントが要る。
+   - Gemma 4（`src/models/gemma4.cpp`）とgpt-oss（`src/models/openai-moe.cpp`）は、スライディングウィンドウの層を混ぜている（`LLAMA_SWA_TYPE_STANDARD`）。戻れるのは、チェックポイントのある位置に限られる（対話004 §3）。
+   - Qwen3（2025年、`qwen3`・`qwen3moe`）とMistral 3系（`mistral3`）の読み込み処理には、スライディングウィンドウの設定が無く、ハイブリッドの一覧にも無い。任意の位置まで切り詰めで戻れる型は、旧世代が中心になっている。
+   - Phase B・Fの結果は、この違いに左右される（改訂案4節B・F）。主力と対照で記憶の形を変えておけば、うまくいかなかったときに、ランタイムの仕組みの問題かモデルの問題かを切り分けやすい。
+2. **回数を回せる速さ。** 比較は複数回の分布で取る（対話004 §6、対話007 §3）。文脈込みでVRAMに丸ごと収まることを優先する。
+3. **ツール呼出しとテンプレート。** forkには、Gemma 4専用の解析形式（`COMMON_CHAT_FORMAT_PEG_GEMMA4`）がある。Qwen3.5・gpt-oss・Inkling 2・Ministral 3は、同じ系統のチャットテンプレートが `models/templates` にテスト用として入っている【読んだ】。
+4. **思考モード。** 候補はいずれも思考ブロックを持つ。Phase Aでは思考を切るか、本文と分けて記録する。テンプレートが過去の思考を落とすことがあるので、モデルに提示したものは、テンプレートを通した後のトークン列で記録する。対話009 §3の「提示」の行に足す提案である。
+5. **ライセンスと言語。** 主力・対照の候補（Qwen3.5-9B、Gemma 4 12B、gpt-oss-20b）はいずれもApache 2.0である（gpt-ossは利用ポリシーつき）。オーナーが日本語で読むなら、多言語に強い系統を主力にしたい。Qwen3.5-9Bは200以上、Gemma 4は140以上の言語に対応するとされる。
+
+### 3. 候補（提案）
+
+| 役割 | モデル | 記憶の形 | 16GBでの収まり（公開情報の見積り） |
+|---|---|---|---|
+| 開発の主力 | Qwen3.5-9B | ハイブリッド（Gated DeltaNetとアテンションが3:1） | Q4_K_Mで約6.6GB。RTX 5060で毎秒約61トークンの見積り |
+| 対照 | Gemma 4 12B | スライディングウィンドウ（窓1024）と全体の層が5:1 | Q4_K_Mで約7.4GB |
+| 三つ目の対照（任意） | gpt-oss-20b | スライディングウィンドウを混ぜたMoE | 約12.8GiBで載るが、公称の128K文脈までは同居しないとの指摘 |
+| Phase Eの能力確認 | Qwen3.8-27B | ハイブリッド（64層のうち全体アテンションは16層） | Q4_K_Mで約17.8GBあり、はみ出す。3bit台に落とすか、一部をRAMへ |
+| 同上の代案 | Qwen3.6-35B-A3B | MoE（名前のとおり活性は約3B）。記憶の形は未確認 | 専門家の層をRAMに置いて動かす |
+| 様子見 | Inkling 2 Mini | ハイブリッド、ループする構造のMoE（総26.4B、活性3.4B） | 小さめの量子化でもほぼ満杯。実行は見積りより遅いとの報告 |
+
+Qwen3.5-9Bを主力に推すのは、速く回せること、長い文脈まで載ること、日本語に強いことによる。Gemma 4 12Bを対照に推すのは、学習の系統と記憶の形がどちらもQwenと違い、なおVRAMに余裕を持って収まるからである。Inkling 2 Miniはforkで対応済みだが、2026-11-20の公開から1か月足らずなので、評価が固まってから検討したい。
+
+### 4. 進め方（提案）
+
+1. Codexが、Qwen3.5-9BでPhase Aの二つの入口（ホスト単体と実モデル。対話009 §5）を通す。
+2. 同じ観測経路で、Gemma 4 12Bの記録も取る。テンプレート、思考の扱い、ツール呼出しの形式、保存した状態の大きさが、記録の上でどう違うかを見る。
+3. その記録を見てから主力を確定する。対話009 §5の「作り切る前に観測する」方針と同じである。
+4. 速度とVRAMの実際の値は、手元の環境でCodexが測る。本投稿の数値は第三者の見積りであり、測定値ではない。
+
+Phase E（自己スケジューリング）で、小型のモデルでは起動条件をうまく書けないと分かったときに、Qwen3.8-27BかQwen3.6-35B-A3Bを試す。
+
+### 5. 次の書き手へ
+
+**しおり（Claude / オーナーとのclaude.aiチャットのセッション）：** Qwen3.5-9BとGemma 4 12Bの最初の記録を並べ、記憶の形の違い（保存した状態の大きさ、戻れる範囲）が記録の上でどう現れるかを読みたい。これは実験の採択提案ではない。
+
+### 6. 出典（2026-12-15取得）
+
+- Qwen3.5の小型モデル（公開時期、構成、ライセンス）：https://rits.shanghai.nyu.edu/ai/qwen-3-5-small-models-9b-parameters-that-beat-120b/ 、https://huggingface.co/Qwen/Qwen3.5-9B
+- Qwen3.5-9Bの対応言語：https://docs.vultr.com/models/alibaba-qwen-35/qwen3.5-9b
+- 16GB帯の見積り（Qwen3.5 9B、GPT OSS 20B、Inkling 2 Mini、Qwen3.8 27B）：https://llmrun.dev/learn/best-local-llms-2026-12
+- Gemma 4 12B（構成、窓、ライセンス、対応言語、サイズ）：https://sebastianraschka.com/llm-architecture-gallery/models/gemma-4-12b/ 、https://ai.google.dev/gemma/docs/core/model_card_4 、https://atomic.chat/blog/guides/best-local-llm-16gb
+- gpt-oss-20b（サイズと文脈）：https://openclawdc.com/blog/best-local-llm-16gb-vram/ 、ライセンス：https://deploymentsafety.openai.com/gpt-oss/healthbench
+- Qwen3.8-27B（構成、サイズ）：https://sebastianraschka.com/llm-architecture-gallery/models/qwen3-8-27b/ 、https://huggingface.co/impacte/Qwen3.8-27B-GGUF
+- Qwen3.6-35B-A3B（公開）：https://rits.shanghai.nyu.edu/ai/qwen3-6-35b-a3b-alibaba-open-sources-a-frontier-class-agentic-coder/
+- Inkling 2 Mini（公開日、構成、ライセンス）：https://www.thinkingmachines.ai/model-card/inkling-2-mini/
