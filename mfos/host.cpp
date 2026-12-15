@@ -1,6 +1,7 @@
 #include "host.h"
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -51,7 +52,7 @@ static json inspect_operation(const response & output) {
             parse = valid_operation(*output.operation) ? "valid" : "invalid";
         }
     }
-    // No operation is enabled in A1, including syntactically valid requests.
+    // No operation is enabled, including syntactically valid requests.
     return {
         {"requested", output.operation.has_value()}, {"parse", parse},
         {"decision", output.operation ? "denied" : "none"}, {"executed", false},
@@ -86,7 +87,8 @@ static void import_message(std::vector<json> & messages, const json & message) {
 }
 
 void run_session(const json & history, const std::vector<turn> & turns, int64_t until_ms,
-                 const backend & generate, const event_sink & record) {
+                 const backend & generate, const event_sink & record, const json & model_load) {
+    const auto started = std::chrono::steady_clock::now();
     int64_t now = 0;
     auto advance_to = [&](int64_t at_ms) {
         if (at_ms < now || at_ms > until_ms) {
@@ -115,6 +117,9 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
         {"user", 0}, {"fixed", 0}, {"model", 0}, {"synthetic", 0}, {"replacement", 0},
     };
     emit("session_started", "host");
+    if (!model_load.is_null()) {
+        emit("model_loaded", "model", model_load);
+    }
     for (const auto & message : history) {
         const auto id = message.at("id").get<std::string>();
         if (id.empty() || !ids.insert(id).second) {
@@ -126,6 +131,8 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
     }
 
     size_t pair_id = 0;
+    size_t received = 0;
+    bool interrupted = false;
     size_t activations = 0;
     size_t calls = 0;
     size_t answered = 0;
@@ -144,6 +151,7 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
             {"origin", "user"}, {"text", input.text},
         };
         request_id = emit("input_received", "user", {{"message", user}});
+        ++received;
         ++activations;
         activation_id = "a" + std::to_string(activations);
         emit("activation_started", "host", {
@@ -169,19 +177,24 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
         emit("input_assembled", "host", {{"message_count", messages.size()}});
         emit("input_submitted", "host", {{"messages", positions}, {"tools", json::array()}});
         ++calls;
-        const response output = generate(messages);
-        emit("input_evaluated", output.origin, output.evaluation);
+        const response output = generate(messages, [&](const char * type, const json & data) {
+            emit(type, model_load.is_null() ? "fixed" : "model", data);
+        });
         const json assistant = {
             {"id", output_id}, {"role", "assistant"}, {"author", output.author}, {"created_ms", now},
             {"origin", output.origin}, {"text", output.text},
         };
-        fixed_outputs += output.origin == "fixed";
-        model_generations += output.origin == "model";
-        const bool is_answer = output.end == "normal" && !output.operation;
-        emit("output_generated", output.origin, {
-            {"message", assistant}, {"retained", is_answer},
-            {"raw_operation", output.operation ? json(*output.operation) : json(nullptr)},
-        });
+        const bool complete = output.end == "normal" || output.end == "eog" || output.end == "stop_string";
+        const bool has_body = output.text.find_first_not_of(" \t\r\n") != std::string::npos;
+        const bool is_answer = output.generated && complete && !output.operation && (output.origin == "fixed" || has_body);
+        if (output.generated) {
+            fixed_outputs += output.origin == "fixed";
+            model_generations += output.origin == "model";
+            emit("output_generated", output.origin, {
+                {"message", assistant}, {"retained", is_answer},
+                {"raw_operation", output.operation ? json(*output.operation) : json(nullptr)},
+            });
+        }
         emit("generation_ended", output.origin, {{"reason", output.end}, {"evidence", output.evidence}});
         emit("operation_result", "host", inspect_operation(output));
         if (is_answer) {
@@ -191,15 +204,23 @@ void run_session(const json & history, const std::vector<turn> & turns, int64_t 
             messages.pop_back(); // Only complete answer pairs enter the next input.
         }
         emit("activation_ended", "host", {
-            {"reason", output.end}, {"backend_called", true}, {"presented", true}, {"answered", is_answer},
+            {"reason", output.end}, {"backend_called", true}, {"presented", output.presented}, {"answered", is_answer},
         });
         activation_id.clear();
+        if (output.origin == "model" && output.end == "host_stop") {
+            interrupted = true;
+            emit("session_interrupted", "host");
+            break;
+        }
     }
-    advance_to(until_ms);
+    if (!interrupted) {
+        advance_to(until_ms);
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - started;
     emit("session_ended", "host", {
-        {"performance_ms", "unknown"},
+        {"performance_ms", model_load.is_null() ? json("unknown") : json(std::chrono::duration<double, std::milli>(elapsed).count())},
         {"counts", {
-            {"received", turns.size()}, {"activations", activations}, {"backend_calls", calls},
+            {"received", received}, {"activations", activations}, {"backend_calls", calls},
             {"answered", answered}, {"fixed_outputs", fixed_outputs}, {"model_generations", model_generations},
             {"operations_executed", 0}, {"imported_by_origin", imported},
         }},

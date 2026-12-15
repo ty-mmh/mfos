@@ -1,11 +1,8 @@
-#include "host.h"
+#include "record.h"
 
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <limits>
-#include <random>
-#include <sstream>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
@@ -13,6 +10,7 @@ namespace fs = std::filesystem;
 namespace {
 
 using mfos::json;
+using mfos::timestamp;
 
 const json settings = {
     {"backend", "fixed"}, {"clock", "virtual_ms"}, {"start_ms", 0},
@@ -21,31 +19,10 @@ const json settings = {
     {"sampler", "not_applicable"}, {"cache", "not_applicable"}, {"tokens", "not_applicable"},
 };
 
-static json read_json(const fs::path & path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        throw std::runtime_error("cannot open " + path.string());
-    }
-    std::ostringstream text;
-    text << in.rdbuf();
-    if (!text) {
-        throw std::runtime_error("cannot read " + path.string());
-    }
-    return mfos::parse_json(text.str());
-}
-
-static int64_t timestamp(const json & value) {
-    if (!value.is_number_integer() || value < 0 ||
-        (value.is_number_unsigned() && value.get<uint64_t>() > uint64_t(std::numeric_limits<int64_t>::max()))) {
-        throw std::invalid_argument("expected non-negative integer milliseconds");
-    }
-    return value.get<int64_t>();
-}
-
 static mfos::response fixed_reply(const json & item) {
     mfos::response reply{
         "fixture", "fixed", item.at("text").get<std::string>(), item.at("end").get<std::string>(),
-        std::nullopt, {{"status", "not_applicable"}, {"inference_state", "not_applicable"}}, "fixed_reply",
+        std::nullopt, "fixed_reply",
     };
     if (reply.end != "normal" && reply.end != "token_limit" &&
         reply.end != "host_stop" && reply.end != "inference_error") {
@@ -60,8 +37,7 @@ static mfos::response fixed_reply(const json & item) {
     return reply;
 }
 
-static void simulate(const json & run, const mfos::event_sink & sink) {
-    const auto & script = run.at("scenario");
+static void simulate(const json & script, const mfos::event_sink & sink) {
     if (script.size() != 3 || !script.at("history").is_array() || !script.at("turns").is_array()) {
         throw std::invalid_argument("expected history, turns and until_ms");
     }
@@ -80,48 +56,11 @@ static void simulate(const json & run, const mfos::event_sink & sink) {
     }
 
     size_t next = 0;
-    auto generate = [&](const std::vector<json> &) {
+    auto generate = [&](const std::vector<json> &, const mfos::observer & observe) {
+        observe("input_evaluated", {{"status", "not_applicable"}, {"inference_state", "not_applicable"}});
         return replies.at(next++);
     };
-    auto record = [&](json event) {
-        event["run_id"] = run.at("run_id");
-        event["session_id"] = run.at("session_id");
-        sink(event);
-    };
-    mfos::run_session(script.at("history"), turns, until_ms, generate, record);
-}
-
-static json capture(const fs::path & scenario, const fs::path & dir) {
-    std::random_device random;
-    const std::string id = "run-" + std::to_string(random()) + "-" + std::to_string(random());
-    const json run = {
-        {"schema_version", 1}, {"run_id", id}, {"session_id", id + "-s1"},
-        {"build", {{"revision", MFOS_REVISION}, {"sources_sha256", MFOS_SOURCES},
-                   {"compiler", MFOS_COMPILER}, {"platform", MFOS_PLATFORM}}},
-        {"settings", settings}, {"scenario", read_json(scenario)},
-    };
-    if (!fs::create_directory(dir)) {
-        throw std::runtime_error("output directory already exists");
-    }
-    std::ofstream manifest;
-    manifest.exceptions(std::ios::failbit | std::ios::badbit);
-    manifest.open(dir / "run.json", std::ios::binary);
-    manifest << run.dump(2) << '\n';
-    manifest.close();
-
-    std::ofstream events;
-    events.exceptions(std::ios::failbit | std::ios::badbit);
-    events.open(dir / "events.jsonl", std::ios::binary);
-    json counts;
-    simulate(run, [&](const json & event) {
-        events << event.dump() << '\n';
-        events.flush();
-        if (event.at("type") == "session_ended") {
-            counts = event.at("counts");
-        }
-    });
-    events.close();
-    return counts;
+    mfos::run_session(script.at("history"), turns, until_ms, generate, sink);
 }
 
 static void check_manifest(const json & run) {
@@ -143,14 +82,16 @@ static void check_manifest(const json & run) {
 }
 
 static json replay(const fs::path & dir) {
-    const auto run = read_json(dir / "run.json");
+    const auto run = mfos::read_json(dir / "run.json");
     check_manifest(run);
     std::ifstream events(dir / "events.jsonl", std::ios::binary);
     if (!events) {
         throw std::runtime_error("cannot open events.jsonl");
     }
     json counts;
-    simulate(run, [&](const json & expected) {
+    simulate(run.at("scenario"), [&](json expected) {
+        expected["run_id"] = run.at("run_id");
+        expected["session_id"] = run.at("session_id");
         std::string line;
         const std::string where = "events.jsonl line " + expected.at("seq").dump();
         if (!std::getline(events, line)) {
@@ -182,7 +123,10 @@ int main(int argc, char ** argv) {
     try {
         json counts;
         if (argc == 4 && std::string(argv[1]) == "run") {
-            counts = capture(argv[2], argv[3]);
+            const auto scenario = mfos::read_json(argv[2]);
+            counts = mfos::capture(argv[3], 1, settings, scenario, [&](const mfos::event_sink & sink) {
+                simulate(scenario, sink);
+            });
         } else if (argc == 3 && std::string(argv[1]) == "replay") {
             counts = replay(argv[2]);
         } else {

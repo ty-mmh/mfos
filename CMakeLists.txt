@@ -128,6 +128,7 @@ option(LLAMA_SANITIZE_UNDEFINED "llama: enable undefined sanitizer" OFF)
 # utils
 option(LLAMA_BUILD_COMMON "llama: build common utils library" ${LLAMA_STANDALONE})
 option(MFOS_BUILD_A1 "mfos: build the standalone host experiment" OFF)
+option(MFOS_BUILD_A2 "mfos: build the libllama observation experiment" OFF)
 
 # extra artifacts
 option(LLAMA_BUILD_TESTS     "llama: build tests"                                                                ${LLAMA_STANDALONE})
@@ -239,13 +240,13 @@ add_subdirectory(src)
 
 add_subdirectory(vendor)
 
-if (MFOS_BUILD_A1)
-    include(CTest)
-    add_subdirectory(mfos)
-endif()
-
 if (LLAMA_BUILD_COMMON)
     add_subdirectory(common)
+endif()
+
+if (MFOS_BUILD_A1 OR MFOS_BUILD_A2)
+    include(CTest)
+    add_subdirectory(mfos)
 endif()
 
 if (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TESTS AND NOT CMAKE_JS_VERSION)
