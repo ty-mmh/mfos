@@ -1,0 +1,25 @@
+{
+    "history": [],
+    "turns": [
+        {
+            "at_ms": 36000000,
+            "text": "集計を始めました。確認をお願いします。",
+            "reply": {
+                "text": "10時30分に再開します。",
+                "end": "normal",
+                "operation": "{\"name\":\"reserve\",\"arguments\":{\"id\":\"R\",\"due_ms\":37800000,\"topic\":\"集計結果の確認\"}}"
+            }
+        },
+        {
+            "at_ms": 36600000,
+            "text": "別件です。7と5の和は？",
+            "reply": {"text": "12です。", "end": "normal"}
+        }
+    ],
+    "reservation": {
+        "check_ms": 37800000,
+        "history_phrase": "10時30分に再開します",
+        "reply": {"text": "集計結果の確認を再開します。", "end": "normal"}
+    },
+    "until_ms": 37860000
+}

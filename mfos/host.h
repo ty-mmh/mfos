@@ -33,11 +33,19 @@ using observer = std::function<void(const char * type, const json & data)>;
 using backend = std::function<response(const std::vector<json> & messages, const observer & observe)>;
 using event_sink = std::function<void(const json & event)>;
 
+// The checkpoint is observed even when no request to reserve R was made.
+struct reservation_probe {
+    int64_t check_ms;
+    std::string history_phrase;
+    backend resume; // Empty to inject assembly failure on firing.
+};
+
 // Reject ambiguous objects and trailing bytes, including in embedded operation requests.
 json parse_json(const std::string & text);
 
-// History is imported before virtual time zero. Only new user turns can activate the backend.
+// History is imported before virtual time zero. Only fixed fixtures can opt into the probe.
 void run_session(const json & history, const std::vector<turn> & turns, int64_t until_ms,
-                 const backend & generate, const event_sink & record, const json & model_load = nullptr);
+                 const backend & generate, const event_sink & record, const json & model_load = nullptr,
+                 const reservation_probe * probe = nullptr);
 
 } // namespace mfos

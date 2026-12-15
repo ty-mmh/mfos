@@ -12,12 +12,28 @@ namespace {
 using mfos::json;
 using mfos::timestamp;
 
-const json settings = {
+const json fixed_settings = {
     {"backend", "fixed"}, {"clock", "virtual_ms"}, {"start_ms", 0},
     {"calls_per_request", 1}, {"operations_enabled", false},
     {"model", "not_applicable"}, {"template", "not_applicable"}, {"gpu", "not_applicable"},
     {"sampler", "not_applicable"}, {"cache", "not_applicable"}, {"tokens", "not_applicable"},
 };
+
+static json settings_for(const json & script) {
+    json settings = fixed_settings;
+    if (script.contains("reservation")) {
+        settings["operations_enabled"] = true;
+        settings["reservation"] = {
+            {"id", "R"}, {"operations", {"reserve", "cancel"}}, {"on_omission", "keep"},
+            {"on_fire", "consume_before_assembly"}, {"retry", false}, {"simultaneous_user", "unsupported"},
+            {"answered", "normal_nonblank_body_with_no_operation_or_accepted_operation"},
+            {"history", "retain_answer_and_user_if_present"}, {"operation_history", "events_only"},
+            {"attach_ledger", false}, {"inference_state", "not_applicable"},
+            {"lookup_available", false}, {"lookup", "not_applicable"}, {"lookup_result", "not_applicable"},
+        };
+    }
+    return settings;
+}
 
 static mfos::response fixed_reply(const json & item) {
     mfos::response reply{
@@ -37,11 +53,29 @@ static mfos::response fixed_reply(const json & item) {
     return reply;
 }
 
+static mfos::response present(const mfos::response & reply, const mfos::observer & observe) {
+    observe("input_evaluated", {{"status", "not_applicable"}, {"inference_state", "not_applicable"}});
+    return reply;
+}
+
 static void simulate(const json & script, const mfos::event_sink & sink) {
-    if (script.size() != 3 || !script.at("history").is_array() || !script.at("turns").is_array()) {
-        throw std::invalid_argument("expected history, turns and until_ms");
+    if (script.size() != 3 + script.count("reservation") || !script.at("history").is_array() || !script.at("turns").is_array()) {
+        throw std::invalid_argument("expected history, turns, until_ms and optional reservation");
     }
     const auto until_ms = timestamp(script.at("until_ms"));
+    std::optional<mfos::reservation_probe> probe;
+    if (script.contains("reservation")) {
+        const auto & spec = script.at("reservation");
+        if (spec.size() != 3) {
+            throw std::invalid_argument("expected check_ms, history_phrase and either reply or fail_assembly");
+        }
+        probe = mfos::reservation_probe{timestamp(spec.at("check_ms")), spec.at("history_phrase").get<std::string>(), {}};
+        if (!spec.value("fail_assembly", false)) {
+            probe->resume = [reply = fixed_reply(spec.at("reply"))](const std::vector<json> &, const mfos::observer & observe) {
+                return present(reply, observe);
+            };
+        }
+    }
     std::vector<mfos::turn> turns;
     std::vector<mfos::response> replies;
     for (const auto & item : script.at("turns")) {
@@ -57,16 +91,17 @@ static void simulate(const json & script, const mfos::event_sink & sink) {
 
     size_t next = 0;
     auto generate = [&](const std::vector<json> &, const mfos::observer & observe) {
-        observe("input_evaluated", {{"status", "not_applicable"}, {"inference_state", "not_applicable"}});
-        return replies.at(next++);
+        return present(replies.at(next++), observe);
     };
-    mfos::run_session(script.at("history"), turns, until_ms, generate, sink);
+    mfos::run_session(script.at("history"), turns, until_ms, generate, sink, nullptr, probe ? &*probe : nullptr);
 }
 
 static void check_manifest(const json & run) {
     const auto id = run.at("run_id").get<std::string>();
     const auto & build = run.at("build");
-    if (run.size() != 6 || run.at("schema_version").dump() != "1" || run.at("settings").dump() != settings.dump() ||
+    const auto & script = run.at("scenario");
+    if (run.size() != 6 || run.at("schema_version").dump() != (script.contains("reservation") ? "4" : "1") ||
+        run.at("settings").dump() != settings_for(script).dump() ||
         id.empty() || run.at("session_id") != id + "-s1" || build.size() != 4) {
         throw std::invalid_argument("unsupported or inconsistent run manifest");
     }
@@ -84,6 +119,9 @@ static void check_manifest(const json & run) {
 static json replay(const fs::path & dir) {
     const auto run = mfos::read_json(dir / "run.json");
     check_manifest(run);
+    const auto recorded = run.at("build").at("sources_sha256").get<std::string>();
+    std::cout << "recorded_sources_sha256=" << recorded << " replay_sources_sha256=" << MFOS_SOURCES
+              << " sources_match=" << (recorded == MFOS_SOURCES ? "true" : "false") << '\n';
     std::ifstream events(dir / "events.jsonl", std::ios::binary);
     if (!events) {
         throw std::runtime_error("cannot open events.jsonl");
@@ -124,7 +162,8 @@ int main(int argc, char ** argv) {
         json counts;
         if (argc == 4 && std::string(argv[1]) == "run") {
             const auto scenario = mfos::read_json(argv[2]);
-            counts = mfos::capture(argv[3], 1, settings, scenario, [&](const mfos::event_sink & sink) {
+            const int version = scenario.contains("reservation") ? 4 : 1;
+            counts = mfos::capture(argv[3], version, settings_for(scenario), scenario, [&](const mfos::event_sink & sink) {
                 simulate(scenario, sink);
             });
         } else if (argc == 3 && std::string(argv[1]) == "replay") {

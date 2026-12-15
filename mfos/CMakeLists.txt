@@ -52,4 +52,8 @@ if (BUILD_TESTING AND MFOS_BUILD_A1)
         add_test(NAME mfos-a1-${case}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_a1.py" "$<TARGET_FILE:mfos-a1>" ${case})
     endforeach()
+    add_test(NAME mfos-a4-reservation
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_a4.py" "$<TARGET_FILE:mfos-a1>")
+    add_test(NAME mfos-a4-errors
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_a4_errors.py" "$<TARGET_FILE:mfos-a1>")
 endif()
